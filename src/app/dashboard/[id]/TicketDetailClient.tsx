@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
   ArrowLeft,
   CalendarDays,
@@ -16,12 +16,16 @@ import {
   Sparkles,
   UserRound,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { redirectToSignIn } from "@/lib/client/session";
 import { priorityColors, sentimentColors, statusColors } from "@/lib/ticketStyles";
 import type { Ticket } from "@/types/ticket";
 import TicketDetailShell from "./TicketDetailShell";
 import TicketDetailSkeleton from "./TicketDetailSkeleton";
+
+type Props = { id: string; initialTicket: Ticket | null };
+type TicketAction = "InProgress" | "Resolved";
 
 const PANEL_CLASS = "min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-200/40";
 
@@ -46,58 +50,59 @@ function Status({ value }: { value: string }) {
   );
 }
 
-export default function TicketDetailClient({ id, initialTicket }: { id: string; initialTicket: Ticket | null }) {
-  const router = useRouter();
+export default function TicketDetailClient({ id, initialTicket }: Props) {
   const [ticket, setTicket] = useState<Ticket | null>(initialTicket);
   const [isLoading, setIsLoading] = useState(!initialTicket);
   const [error, setError] = useState<string | null>(null);
-
-  const isFirstRender = useRef(true);
-
-  const [isUpdating, setIsUpdating] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const [updatingStatus, setUpdatingStatus] = useState<TicketAction | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const initialTicketAtMount = useRef(initialTicket);
+  const statusVersion = useRef(0);
 
   useEffect(() => {
-    if (isFirstRender.current) {
-      isFirstRender.current = false;
-      if (initialTicket) return;
-    }
-    fetchTicket();
-  }, [id]);
+    if (initialTicket && initialTicket === initialTicketAtMount.current && retryCount === 0) return;
 
-  async function fetchTicket() {
+    const controller = new AbortController();
+    const requestedStatusVersion = statusVersion.current;
+
+    async function fetchTicket() {
+      try {
+        const response = await fetch(`/api/tickets/${id}`, { signal: controller.signal });
+        // A response from before a successful status change must not replace the newer state.
+        if (controller.signal.aborted || requestedStatusVersion !== statusVersion.current) return;
+        if (response.status === 401) {
+          await redirectToSignIn();
+          return;
+        }
+        if (!response.ok) {
+          setError(response.status === 404 ? "Ticket not found." : "Failed to load ticket. Please try again.");
+          return;
+        }
+        const result: Ticket = await response.json();
+        if (!controller.signal.aborted && requestedStatusVersion === statusVersion.current) setTicket(result);
+      } catch {
+        if (!controller.signal.aborted && requestedStatusVersion === statusVersion.current) {
+          setError("Could not reach the server. Please try again.");
+        }
+      } finally {
+        if (!controller.signal.aborted) setIsLoading(false);
+      }
+    }
+
+    void fetchTicket();
+    return () => controller.abort();
+  }, [id, initialTicket, retryCount]);
+
+  function retryLoading() {
     setIsLoading(true);
     setError(null);
-    try {
-      const response = await fetch(`/api/tickets/${id}`);
-
-      if (response.status === 401) {
-        router.push("/login");
-        return;
-      }
-
-      if (response.status === 404) {
-        setError("Ticket not found.");
-        return;
-      }
-
-      if (!response.ok) {
-        setError("Failed to load ticket.");
-        return;
-      }
-
-      const data: Ticket = await response.json();
-      setTicket(data);
-    } catch {
-      setError("Could not reach the server.");
-    } finally {
-      setIsLoading(false);
-    }
+    setRetryCount(previous => previous + 1);
   }
 
-  async function handleStatusUpdate(status: string) {
-    if (!ticket) return;
-    setIsUpdating(true);
+  async function handleStatusUpdate(status: TicketAction) {
+    if (!ticket || updatingStatus) return;
+    setUpdatingStatus(status);
     setUpdateError(null);
     try {
       const response = await fetch(`/api/tickets/${id}/status`, {
@@ -105,23 +110,26 @@ export default function TicketDetailClient({ id, initialTicket }: { id: string; 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
-
-      if (!response.ok) {
-        setUpdateError("Failed to update ticket status. Try again.");
+      if (response.status === 401) {
+        await redirectToSignIn();
         return;
       }
-
-      setTicket((prev) => prev ? { ...prev, status } : prev);
+      if (!response.ok) {
+        setUpdateError("Could not update the status. Please try again.");
+        return;
+      }
+      statusVersion.current += 1;
+      setTicket(previous => previous ? { ...previous, status } : previous);
     } catch {
-      setUpdateError("Could not reach the server.");
+      setUpdateError("Could not reach the server. Please try again.");
     } finally {
-      setIsUpdating(false);
+      setUpdatingStatus(null);
     }
   }
 
   if (isLoading) return <TicketDetailSkeleton />;
 
-  if (error) {
+  if (error || !ticket) {
     const isNotFound = error === "Ticket not found.";
     return (
       <TicketDetailShell>
@@ -130,18 +138,18 @@ export default function TicketDetailClient({ id, initialTicket }: { id: string; 
           <h1 className="text-xl font-semibold tracking-tight">{isNotFound ? "Ticket not found." : "Unable to load this ticket"}</h1>
           <p className="mt-3 max-w-sm text-sm leading-6 text-slate-500">{isNotFound ? "This ticket may have been removed, or the link may be incorrect." : error ?? "Please try again in a moment."}</p>
           <div className="mt-6 flex flex-wrap justify-center gap-3">
-            <Button variant="outline" onClick={() => router.push("/dashboard")} className="h-9 gap-2 border-slate-200 text-slate-700"><ArrowLeft aria-hidden="true" className="size-4" />Back to inbox</Button>
+            {!isNotFound && <Button onClick={retryLoading} className="h-9 bg-indigo-600 text-white hover:bg-indigo-700">Try again</Button>}
+            <Link href="/dashboard" className={cn(buttonVariants({ variant: "outline" }), "h-9 gap-2 border-slate-200 text-slate-700")}><ArrowLeft aria-hidden="true" className="size-4" />Back to inbox</Link>
           </div>
         </section>
       </TicketDetailShell>
     );
   }
 
-  if (!ticket) return null;
-
   const needsReview = !ticket.category || ticket.category === "Unclassified"
     || !ticket.priority || ticket.priority === "Unclassified"
     || !ticket.sentiment || ticket.sentiment === "Unclassified";
+  const isUpdating = updatingStatus !== null;
   const canUpdate = ticket.status === "Open" || ticket.status === "InProgress";
   const submittedAt = new Date(ticket.createdAt).toLocaleString("en-GB", {
     day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
@@ -168,13 +176,13 @@ export default function TicketDetailClient({ id, initialTicket }: { id: string; 
             <div className="flex flex-col gap-2 min-[480px]:flex-row lg:justify-end">
               {ticket.status === "Open" && (
                 <Button variant="outline" onClick={() => handleStatusUpdate("InProgress")} disabled={isUpdating} className="h-10 gap-2 border-slate-200 bg-white px-4 text-slate-700">
-                  {isUpdating ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> : <Clock3 aria-hidden="true" className="size-4" />}
-                  {isUpdating ? "Updating…" : "Mark in progress"}
+                  {updatingStatus === "InProgress" ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> : <Clock3 aria-hidden="true" className="size-4" />}
+                  {updatingStatus === "InProgress" ? "Updating…" : "Mark in progress"}
                 </Button>
               )}
               <Button onClick={() => handleStatusUpdate("Resolved")} disabled={isUpdating} className="h-10 gap-2 bg-indigo-600 px-4 text-white hover:bg-indigo-700">
-                {isUpdating ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> : <Check aria-hidden="true" className="size-4" />}
-                {isUpdating ? "Updating…" : "Resolve ticket"}
+                {updatingStatus === "Resolved" ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> : <Check aria-hidden="true" className="size-4" />}
+                {updatingStatus === "Resolved" ? "Updating…" : "Resolve ticket"}
               </Button>
             </div>
           )}

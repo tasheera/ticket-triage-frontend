@@ -29,6 +29,7 @@ import {
     TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
+import { redirectToSignIn } from "@/lib/client/session";
 import { priorityColors, statusColors } from "@/lib/ticketStyles";
 import { Ticket, PagedResponse } from "@/types/ticket";
 
@@ -36,7 +37,20 @@ type DashboardClientProps = {
     initialData: PagedResponse<Ticket> | null;
 };
 
+type TicketQuery = {
+    statusFilter: string;
+    priorityFilter: string;
+    categoryFilter: string;
+    page: number;
+};
+
 const PAGE_SIZE = 20;
+const DEFAULT_QUERY: TicketQuery = {
+    statusFilter: "",
+    priorityFilter: "",
+    categoryFilter: "",
+    page: 1,
+};
 
 const QUEUES = [
     { value: "", label: "All tickets", icon: Inbox },
@@ -74,92 +88,102 @@ function Status({ value }: { value: string }) {
     );
 }
 
-export default function DashboardClient({ initialData }: DashboardClientProps) {
+function getPageNumbers(currentPage: number, totalPages: number): (number | "…")[] {
+    if (totalPages <= 5) return Array.from({ length: totalPages }, (_, i) => i + 1);
 
-    const [query, setQuery] = useState({
-        statusFilter: "",
-        priorityFilter: "",
-        categoryFilter: "",
-        page: 1,
+    const visible = new Set([1, totalPages, currentPage - 1, currentPage, currentPage + 1]);
+    if (currentPage <= 3) [2, 3, 4].forEach(page => visible.add(page));
+    if (currentPage >= totalPages - 2) [totalPages - 3, totalPages - 2, totalPages - 1].forEach(page => visible.add(page));
+
+    const pages = [...visible].filter(page => page >= 1 && page <= totalPages).sort((a, b) => a - b);
+    const result: (number | "…")[] = [];
+    pages.forEach((page, index) => {
+        if (index > 0 && page - pages[index - 1] > 1) result.push("…");
+        result.push(page);
     });
+    return result;
+}
 
-    const [tickets, setTickets] = useState<Ticket[]>(initialData?.items ?? []);
-    const [totalPages, setTotalPages] = useState(initialData?.totalPages ?? 1);
-    const [totalCount, setTotalCount] = useState(initialData?.totalCount ?? 0);
-
+export default function DashboardClient({ initialData }: DashboardClientProps) {
     const router = useRouter();
-
+    const [query, setQuery] = useState<TicketQuery>(DEFAULT_QUERY);
+    const [data, setData] = useState<PagedResponse<Ticket> | null>(initialData);
     const [isLoading, setIsLoading] = useState(!initialData);
     const [error, setError] = useState<string | null>(null);
-
+    const [isLoggingOut, setIsLoggingOut] = useState(false);
     const isFirstRender = useRef(true);
+    const inboxRef = useRef<HTMLElement>(null);
 
     useEffect(() => {
         if (isFirstRender.current) {
             isFirstRender.current = false;
             if (initialData) return;
         }
-        fetchTickets();
-    }, [query]);
 
-    async function fetchTickets() {
+        const controller = new AbortController();
+
+        async function fetchTickets() {
+            try {
+                const params = new URLSearchParams({
+                    page: String(query.page),
+                    pageSize: String(PAGE_SIZE),
+                });
+                if (query.statusFilter) params.set("status", query.statusFilter);
+                if (query.priorityFilter) params.set("priority", query.priorityFilter);
+                if (query.categoryFilter) params.set("category", query.categoryFilter);
+
+                const response = await fetch(`/api/tickets?${params}`, { signal: controller.signal });
+                if (response.status === 401) {
+                    await redirectToSignIn();
+                    return;
+                }
+                if (!response.ok) {
+                    setError("Failed to load tickets. Please try again.");
+                    return;
+                }
+
+                const result: PagedResponse<Ticket> = await response.json();
+                if (!controller.signal.aborted) setData(result);
+            } catch {
+                if (!controller.signal.aborted) {
+                    setError("Could not reach the server. Please try again.");
+                }
+            } finally {
+                if (!controller.signal.aborted) setIsLoading(false);
+            }
+        }
+
+        void fetchTickets();
+        return () => controller.abort();
+    }, [query, initialData, router]);
+
+    function updateQuery(changes: Partial<TicketQuery>) {
         setIsLoading(true);
         setError(null);
+        setQuery(previous => ({ ...previous, page: 1, ...changes }));
+    }
 
-        try {
-
-            const params = new URLSearchParams();
-
-            if (query.statusFilter) params.set("status", query.statusFilter);
-            if (query.priorityFilter) params.set("priority", query.priorityFilter);
-            if (query.categoryFilter) params.set("category", query.categoryFilter);
-            params.set("page", String(query.page));
-            params.set("pageSize", String(PAGE_SIZE));
-
-            const response = await fetch(`/api/tickets?${params}`);
-
-            if (response.status === 401) {
-                router.push("/login");
-                return;
-            }
-
-            if (!response.ok) {
-                setError("Failed to load tickets.");
-                return;
-            }
-
-            const data: PagedResponse<Ticket> = await response.json();
-            setTickets(data.items);
-            setTotalPages(data.totalPages);
-            setTotalCount(data.totalCount);
-        } catch {
-            setError("Could not reach the server.");
-        } finally {
-            setIsLoading(false);
-        }
+    function changePage(page: number) {
+        updateQuery({ page });
+        inboxRef.current?.scrollIntoView({ block: "start" });
     }
 
     async function handleLogout() {
-        await fetch("/api/auth/logout", { method: "POST" });
-        router.push("/login");
-    }
-
-    const hasFilters = query.statusFilter || query.priorityFilter || query.categoryFilter;
-
-    function getPageNumbers(): (number | "…")[] {
-        if (totalPages <= 7) {
-            return Array.from({ length: totalPages }, (_, i) => i + 1);
+        setIsLoggingOut(true);
+        try {
+            const response = await fetch("/api/auth/logout", { method: "POST" });
+            if (!response.ok) throw new Error("Could not sign out. Please try again.");
+            router.push("/login");
+        } catch {
+            setError("Could not sign out. Please try again.");
+            setIsLoggingOut(false);
         }
-        const pages: (number | "…")[] = [1];
-        if (query.page > 3) pages.push("…");
-        const start = Math.max(2, query.page - 1);
-        const end = Math.min(totalPages - 1, query.page + 1);
-        for (let i = start; i <= end; i++) pages.push(i);
-        if (query.page < totalPages - 2) pages.push("…");
-        pages.push(totalPages);
-        return pages;
     }
 
+    const tickets = data?.items ?? [];
+    const totalCount = data?.totalCount ?? 0;
+    const totalPages = Math.max(1, data?.totalPages ?? 1);
+    const hasFilters = Boolean(query.statusFilter || query.priorityFilter || query.categoryFilter);
     const firstItem = totalCount === 0 ? 0 : (query.page - 1) * PAGE_SIZE + 1;
     const lastItem = Math.min(query.page * PAGE_SIZE, totalCount);
     const selectClassName = "h-9 w-full appearance-none rounded-lg border border-slate-200 bg-white pl-3 pr-8 text-sm text-slate-700 transition-colors hover:border-slate-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
@@ -176,9 +200,9 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                     </Link>
                     <div className="flex items-center gap-4">
                         <span className="hidden border-r border-slate-200 pr-4 text-xs text-slate-500 sm:block">Agent workspace</span>
-                        <Button variant="ghost" onClick={handleLogout} className="text-slate-600">
+                        <Button variant="ghost" onClick={handleLogout} disabled={isLoggingOut} className="text-slate-600">
                             <LogOut aria-hidden="true" />
-                            Sign out
+                            {isLoggingOut ? "Signing out…" : "Sign out"}
                         </Button>
                     </div>
                 </div>
@@ -190,14 +214,14 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                     <p className="mt-2 max-w-md text-sm leading-6 text-slate-500">Review, prioritize, and resolve customer requests.</p>
                 </div>
 
-                <section aria-label="Support tickets" aria-busy={isLoading} className="scroll-mt-5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-200/40">
+                <section ref={inboxRef} aria-label="Support tickets" aria-busy={isLoading} className="scroll-mt-5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-200/40">
                     <nav aria-label="Ticket status" className="flex overflow-x-auto border-b border-slate-200 px-2 sm:px-5">
                         {QUEUES.map(({ value, label, icon: Icon }) => (
                             <button
                                 key={value}
                                 type="button"
                                 aria-pressed={query.statusFilter === value}
-                                onClick={() => setQuery(prev => ({ ...prev, statusFilter: value, page: 1 }))}
+                                onClick={() => { if (query.statusFilter !== value) updateQuery({ statusFilter: value }); }}
                                 className={cn(
                                     "relative flex shrink-0 items-center gap-2 px-3 py-4 text-[13px] font-medium transition-colors focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 max-[360px]:flex-1 max-[360px]:justify-center max-[360px]:px-1 max-[360px]:text-[11px] max-[360px]:whitespace-nowrap sm:px-4 sm:text-sm",
                                     query.statusFilter === value
@@ -215,7 +239,7 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
                             <SlidersHorizontal aria-hidden="true" className="hidden size-4 text-slate-400 sm:block" />
                             <div className="relative min-w-0 flex-1 max-[360px]:basis-full sm:w-40 sm:flex-none">
-                                <select aria-label="Filter by priority" value={query.priorityFilter} onChange={event => setQuery(prev => ({ ...prev, priorityFilter: event.target.value, page: 1 }))} className={selectClassName}>
+                                <select aria-label="Filter by priority" value={query.priorityFilter} onChange={event => updateQuery({ priorityFilter: event.target.value })} className={selectClassName}>
                                     <option value="">All priorities</option>
                                     <option value="Urgent">Urgent</option>
                                     <option value="High">High</option>
@@ -225,7 +249,7 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                                 <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2.5 top-3 size-3.5 text-slate-400" />
                             </div>
                             <div className="relative min-w-0 flex-1 max-[360px]:basis-full sm:w-44 sm:flex-none">
-                                <select aria-label="Filter by category" value={query.categoryFilter} onChange={event => setQuery(prev => ({ ...prev, categoryFilter: event.target.value, page: 1 }))} className={selectClassName}>
+                                <select aria-label="Filter by category" value={query.categoryFilter} onChange={event => updateQuery({ categoryFilter: event.target.value })} className={selectClassName}>
                                     <option value="">All categories</option>
                                     <option value="Technical">Technical</option>
                                     <option value="Billing">Billing</option>
@@ -235,7 +259,7 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                                 <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2.5 top-3 size-3.5 text-slate-400" />
                             </div>
                             {hasFilters && (
-                                <Button variant="ghost" onClick={() => setQuery({ statusFilter: "", priorityFilter: "", categoryFilter: "", page: 1 })} className="h-9 text-xs text-slate-500 max-sm:basis-full max-sm:justify-start">
+                                <Button variant="ghost" onClick={() => updateQuery(DEFAULT_QUERY)} className="h-9 text-xs text-slate-500 max-sm:basis-full max-sm:justify-start">
                                     <X aria-hidden="true" className="size-3.5" />
                                     Clear filters
                                 </Button>
@@ -251,13 +275,14 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                         <div role="alert" className="flex min-h-64 flex-col items-center justify-center gap-3 px-6 text-center">
                             <CircleAlert aria-hidden="true" className="size-7 text-red-500" />
                             <p className="text-sm text-slate-600">{error}</p>
+                            <Button variant="outline" onClick={() => updateQuery({ page: query.page })}>Try again</Button>
                         </div>
                     ) : !isLoading && tickets.length === 0 ? (
                         <div className="flex min-h-80 flex-col items-center justify-center px-6 text-center">
                             <span className="mb-4 rounded-2xl bg-slate-100 p-4 text-slate-400"><Inbox aria-hidden="true" className="size-7" /></span>
                             <h2 className="text-base font-semibold">{hasFilters ? "No matching tickets" : "Your inbox is clear"}</h2>
                             <p className="mt-2 max-w-xs text-sm leading-6 text-slate-500">{hasFilters ? "Try a different priority or category, or clear your filters to see all tickets." : "New customer requests will appear here, ready for your team to review."}</p>
-                            {hasFilters && <Button variant="outline" className="mt-5" onClick={() => setQuery({ statusFilter: "", priorityFilter: "", categoryFilter: "", page: 1 })}>Clear filters</Button>}
+                            {hasFilters && <Button variant="outline" className="mt-5" onClick={() => updateQuery(DEFAULT_QUERY)}>Clear filters</Button>}
                         </div>
                     ) : (
                         <Table className="table-fixed">
@@ -271,7 +296,7 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
-                                {isLoading ? Array.from({ length: tickets.length || 6 }, (_, index) => (
+                                {isLoading ? Array.from({ length: data?.items.length || 6 }, (_, index) => (
                                     <TableRow key={index} aria-hidden="true" className="border-slate-100">
                                         <TableCell className="py-5 pl-4 sm:pl-6"><div className="h-3.5 w-3/4 animate-pulse rounded bg-slate-100" /><div className="mt-3 h-3 w-1/2 animate-pulse rounded bg-slate-100" /></TableCell>
                                         <TableCell className="max-[360px]:hidden"><div className="h-5 w-14 animate-pulse rounded bg-slate-100" /></TableCell>
@@ -311,18 +336,18 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                         <p role="status" className="text-xs text-slate-500">
                             {isLoading ? "Loading tickets…" : error ? "Tickets unavailable" : totalCount === 0 ? "No tickets to show" : <>Showing <span className="font-medium text-slate-700">{firstItem}–{lastItem}</span> of <span className="font-medium text-slate-700">{totalCount}</span> tickets</>}
                         </p>
-                        {!isLoading && !error && totalPages > 1 && (
+                        {totalPages > 1 && !error && (
                             <nav aria-label="Ticket pages" className="flex items-center gap-1">
-                                <Button variant="ghost" size="icon-sm" aria-label="Previous page" onClick={() => setQuery(prev => ({ ...prev, page: prev.page - 1 }))} disabled={query.page === 1} className="text-slate-500"><ChevronLeft aria-hidden="true" /></Button>
+                                <Button variant="ghost" size="icon-sm" aria-label="Previous page" onClick={() => changePage(query.page - 1)} disabled={isLoading || query.page === 1} className="text-slate-500"><ChevronLeft aria-hidden="true" /></Button>
                                 <span className="px-2 text-xs text-slate-500 sm:hidden">Page {query.page} of {totalPages}</span>
                                 <div className="hidden items-center gap-1 sm:flex">
-                                    {getPageNumbers().map((page, index) => page === "…" ? (
+                                    {getPageNumbers(query.page, totalPages).map((page, index) => page === "…" ? (
                                         <span key={`gap-${index}`} className="px-1 text-xs text-slate-500">…</span>
                                     ) : (
-                                        <Button key={page} variant="ghost" size="icon-sm" aria-label={`Page ${page}`} aria-current={page === query.page ? "page" : undefined} onClick={() => setQuery(prev => ({ ...prev, page }))} className={cn("text-xs text-slate-500", page === query.page && "bg-indigo-50 font-semibold text-indigo-700 hover:bg-indigo-100")}>{page}</Button>
+                                        <Button key={page} variant="ghost" size="icon-sm" aria-label={`Page ${page}`} aria-current={page === query.page ? "page" : undefined} onClick={() => changePage(page)} disabled={isLoading} className={cn("text-xs text-slate-500", page === query.page && "bg-indigo-50 font-semibold text-indigo-700 hover:bg-indigo-100")}>{page}</Button>
                                     ))}
                                 </div>
-                                <Button variant="ghost" size="icon-sm" aria-label="Next page" onClick={() => setQuery(prev => ({ ...prev, page: prev.page + 1 }))} disabled={query.page === totalPages} className="text-slate-500"><ChevronRight aria-hidden="true" /></Button>
+                                <Button variant="ghost" size="icon-sm" aria-label="Next page" onClick={() => changePage(query.page + 1)} disabled={isLoading || query.page >= totalPages} className="text-slate-500"><ChevronRight aria-hidden="true" /></Button>
                             </nav>
                         )}
                     </footer>
