@@ -16,6 +16,7 @@ import {
     Flag,
     Inbox,
     LogOut,
+    Search,
     SlidersHorizontal,
     X,
 } from "lucide-react";
@@ -32,6 +33,7 @@ import { cn } from "@/lib/utils";
 import { redirectToSignIn } from "@/lib/client/session";
 import { priorityColors, statusColors } from "@/lib/ticketStyles";
 import { Ticket, PagedResponse } from "@/types/ticket";
+import { Input } from "@/components/ui/input";
 
 type DashboardClientProps = {
     initialData: PagedResponse<Ticket> | null;
@@ -58,6 +60,7 @@ const QUEUES = [
     { value: "InProgress", label: "In progress", icon: Clock3 },
     { value: "Resolved", label: "Resolved", icon: Check },
 ];
+
 
 function Priority({ value }: { value: string | null }) {
     const priority = value ?? "Unclassified";
@@ -107,12 +110,30 @@ function getPageNumbers(currentPage: number, totalPages: number): (number | "…
 export default function DashboardClient({ initialData }: DashboardClientProps) {
     const router = useRouter();
     const [query, setQuery] = useState<TicketQuery>(DEFAULT_QUERY);
+
+    const [searchInput, setSearchInput] = useState("");
+    const [search, setSearch] = useState("");
     const [data, setData] = useState<PagedResponse<Ticket> | null>(initialData);
     const [isLoading, setIsLoading] = useState(!initialData);
     const [error, setError] = useState<string | null>(null);
     const [isLoggingOut, setIsLoggingOut] = useState(false);
     const isFirstRender = useRef(true);
     const inboxRef = useRef<HTMLElement>(null);
+
+    useEffect(() => {
+        const nextSearch = searchInput.trim();
+
+        if (nextSearch === search) return;
+
+        const timeout = window.setTimeout(() => {
+            setIsLoading(true);
+            setError(null);
+            setSearch(nextSearch);
+            setQuery(previous => ({ ...previous, page: 1 }));
+        }, 300);
+
+        return () => window.clearTimeout(timeout);
+    }, [searchInput, search]);
 
     useEffect(() => {
         if (isFirstRender.current) {
@@ -131,6 +152,7 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                 if (query.statusFilter) params.set("status", query.statusFilter);
                 if (query.priorityFilter) params.set("priority", query.priorityFilter);
                 if (query.categoryFilter) params.set("category", query.categoryFilter);
+                if (search) params.set("q", search);
 
                 const response = await fetch(`/api/tickets?${params}`, { signal: controller.signal });
                 if (response.status === 401) {
@@ -155,7 +177,7 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
 
         void fetchTickets();
         return () => controller.abort();
-    }, [query, initialData, router]);
+    }, [query, search, initialData, router]);
 
     function updateQuery(changes: Partial<TicketQuery>) {
         setIsLoading(true);
@@ -184,6 +206,7 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
     const totalCount = data?.totalCount ?? 0;
     const totalPages = Math.max(1, data?.totalPages ?? 1);
     const hasFilters = Boolean(query.statusFilter || query.priorityFilter || query.categoryFilter);
+    const hasSearch = search.length > 0;
     const firstItem = totalCount === 0 ? 0 : (query.page - 1) * PAGE_SIZE + 1;
     const lastItem = Math.min(query.page * PAGE_SIZE, totalCount);
     const selectClassName = "h-9 w-full appearance-none rounded-lg border border-slate-200 bg-white pl-3 pr-8 text-sm text-slate-700 transition-colors hover:border-slate-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
@@ -235,6 +258,48 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                         ))}
                     </nav>
 
+                    <div className="border-b border-slate-100 px-4 py-4 sm:px-6">
+                        <label
+                            htmlFor="ticket-search"
+                            className="mb-2 block text-sm font-medium text-slate-700"
+                        >
+                            Search tickets
+                        </label>
+
+                        <div className="flex items-center gap-2">
+                            <div className="relative min-w-0 flex-1">
+                                <Search
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute left-3 top-1/2 z-10 size-4 -translate-y-1/2 text-slate-400"
+                                />
+
+                                <Input
+                                    id="ticket-search"
+                                    type="search"
+                                    value={searchInput}
+                                    onChange={event => setSearchInput(event.target.value)}
+                                    maxLength={200}
+                                    placeholder="Subject, description, or #123"
+                                    className="h-10 border-slate-200 bg-white pl-9"
+                                />
+                            </div>
+
+                            {searchInput && (
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    aria-label="Clear search"
+                                    onClick={() => setSearchInput("")}
+                                >
+                                    <X aria-hidden="true" />
+                                </Button>
+                            )}
+                        </div>
+                    </div>
+
+
+
                     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-slate-100 px-4 py-4 sm:px-6">
                         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
                             <SlidersHorizontal aria-hidden="true" className="hidden size-4 text-slate-400 sm:block" />
@@ -267,7 +332,7 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                         </div>
                         <span className="hidden items-center gap-1.5 text-xs text-slate-500 lg:inline-flex">
                             <ArrowDownWideNarrow aria-hidden="true" className="size-3.5" />
-                            Newest first
+                            {hasSearch ? "Most relevant first" : "Newest first"}
                         </span>
                     </div>
 
@@ -280,8 +345,8 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                     ) : !isLoading && tickets.length === 0 ? (
                         <div className="flex min-h-80 flex-col items-center justify-center px-6 text-center">
                             <span className="mb-4 rounded-2xl bg-slate-100 p-4 text-slate-400"><Inbox aria-hidden="true" className="size-7" /></span>
-                            <h2 className="text-base font-semibold">{hasFilters ? "No matching tickets" : "Your inbox is clear"}</h2>
-                            <p className="mt-2 max-w-xs text-sm leading-6 text-slate-500">{hasFilters ? "Try a different priority or category, or clear your filters to see all tickets." : "New customer requests will appear here, ready for your team to review."}</p>
+                            <h2 className="text-base font-semibold">{hasSearch || hasFilters ? "No matching tickets" : "Your inbox is clear"}</h2>
+                            <p className="mt-2 max-w-xs text-sm leading-6 text-slate-500">{hasSearch ? "Try different words or a ticket ID, or clear your search." : hasFilters ? "Try a different priority or category, or clear your filters." : "New customer requests will appear here, ready for your team to review."}</p>
                             {hasFilters && <Button variant="outline" className="mt-5" onClick={() => updateQuery(DEFAULT_QUERY)}>Clear filters</Button>}
                         </div>
                     ) : (
