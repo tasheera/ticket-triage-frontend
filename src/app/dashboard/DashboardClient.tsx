@@ -207,6 +207,13 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
     const totalPages = Math.max(1, data?.totalPages ?? 1);
     const hasFilters = Boolean(query.statusFilter || query.priorityFilter || query.categoryFilter);
     const hasSearch = search.length > 0;
+    const showApproximateNotice =
+        hasSearch &&
+        searchInput.trim() === search &&
+        !isLoading &&
+        !error &&
+        tickets.length > 0 &&
+        data?.searchMode === "approximate";
     const firstItem = totalCount === 0 ? 0 : (query.page - 1) * PAGE_SIZE + 1;
     const lastItem = Math.min(query.page * PAGE_SIZE, totalCount);
     const selectClassName = "h-9 w-full appearance-none rounded-lg border border-slate-200 bg-white pl-3 pr-8 text-sm text-slate-700 transition-colors hover:border-slate-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
@@ -335,6 +342,22 @@ export default function DashboardClient({ initialData }: DashboardClientProps) {
                             {hasSearch ? "Most relevant first" : "Newest first"}
                         </span>
                     </div>
+
+                    {showApproximateNotice && (
+                        <div
+                            role="status"
+                            className="flex items-start gap-2 border-b border-indigo-100 bg-indigo-50 px-4 py-3 text-sm text-indigo-800 sm:px-6"
+                        >
+                            <Search
+                                aria-hidden="true"
+                                className="mt-0.5 size-4 shrink-0"
+                            />
+                            <p>
+                                Showing approximate matches for{" "}
+                                <span className="font-medium">{search}</span>.
+                            </p>
+                        </div>
+                    )}
 
                     {error ? (
                         <div role="alert" className="flex min-h-64 flex-col items-center justify-center gap-3 px-6 text-center">
