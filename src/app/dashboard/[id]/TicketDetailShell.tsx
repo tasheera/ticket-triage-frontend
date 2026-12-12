@@ -15,17 +15,14 @@ export default function TicketDetailShell({ children }: { children: ReactNode })
             </span>
             <span className="text-sm font-semibold tracking-tight">AI Ticket Triage</span>
           </Link>
-          <div className="flex shrink-0 items-center gap-4">
-            <span className="hidden border-r border-slate-200 pr-4 text-xs text-slate-500 sm:block">Agent workspace</span>
-            <Link href="/dashboard" aria-label="Back to inbox" className={cn(buttonVariants({ variant: "ghost" }), "h-9 gap-2 text-slate-600")}>
-              <ArrowLeft aria-hidden="true" className="size-4" />
-              <span className="sm:hidden">Inbox</span>
-              <span className="hidden sm:inline">Back to inbox</span>
-            </Link>
-          </div>
+          <span className="hidden text-xs text-slate-500 sm:block">Agent workspace</span>
         </div>
       </header>
       <div className="mx-auto max-w-7xl px-4 py-7 sm:px-8 sm:py-10 lg:px-10">
+        <Link href="/dashboard" className={cn(buttonVariants({ variant: "outline" }), "mb-6 h-11 gap-2 border-slate-200 bg-white px-4 text-slate-600 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 focus-visible:ring-indigo-500/30")}>
+          <ArrowLeft aria-hidden="true" className="size-4" />
+          Back to inbox
+        </Link>
         {children}
       </div>
     </main>
