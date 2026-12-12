@@ -12,6 +12,12 @@ export type Ticket = {
   createdAt: string;
 };
 
+export type SearchMode =
+  | "none"
+  | "keyword"
+  | "approximate"
+  | "id";
+
 export type PagedResponse<T> = {
   items: T[];
   page: number;
@@ -20,4 +26,7 @@ export type PagedResponse<T> = {
   totalPages: number;
   hasPreviousPage: boolean;
   hasNextPage: boolean;
+  searchMode: SearchMode;
 };
+
+
