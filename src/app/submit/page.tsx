@@ -192,7 +192,7 @@ export default function SubmitPage() {
                 </div>
 
                 {voiceAgentId && !isSubmitting && (
-                  <VoiceIntake agentId={voiceAgentId} onDraft={receiveVoiceDraft} />
+                  <VoiceIntake onDraft={receiveVoiceDraft} />
                 )}
 
                 {pendingVoiceDraft && (

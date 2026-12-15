@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ConversationProvider,
   useConversationClientTool,
@@ -14,17 +14,23 @@ import { Button } from "@/components/ui/button";
 export type VoiceDraft = { subject: string; description: string };
 
 type VoiceIntakeProps = {
-  agentId: string;
   onDraft: (draft: VoiceDraft) => boolean;
 };
 
-function VoiceIntakeControls({ agentId, onDraft }: VoiceIntakeProps) {
+const microphoneError = "Microphone access is unavailable. You can type your issue below.";
+const agentLimitError = "The voice assistant has reached its daily call limit. You can type your issue below.";
+
+function VoiceIntakeControls({ onDraft }: VoiceIntakeProps) {
   const { startSession, endSession } = useConversationControls();
   const { status } = useConversationStatus();
   const { isSpeaking } = useConversationMode();
-  const [microphoneUnavailable, setMicrophoneUnavailable] = useState(false);
+  const [startError, setStartError] = useState("");
+  const [isPreparing, setIsPreparing] = useState(false);
+  const pendingSession = useRef<AbortController | null>(null);
   const isConnected = status === "connected";
   const isConnecting = status === "connecting";
+
+  useEffect(() => () => pendingSession.current?.abort(), []);
 
   useConversationClientTool("fill_ticket_draft", (parameters) => {
     const subject = typeof parameters?.subject === "string" ? parameters.subject.trim() : "";
@@ -39,23 +45,61 @@ function VoiceIntakeControls({ agentId, onDraft }: VoiceIntakeProps) {
     return JSON.stringify({ ok });
   });
 
-  function startVoice() {
+  async function startVoice() {
+    if (pendingSession.current) return;
     if (!navigator.mediaDevices?.getUserMedia) {
-      setMicrophoneUnavailable(true);
+      setStartError(microphoneError);
       return;
     }
 
-    setMicrophoneUnavailable(false);
-    startSession({ agentId, connectionType: "websocket" });
+    const request = new AbortController();
+    pendingSession.current = request;
+    setStartError("");
+    setIsPreparing(true);
+    try {
+      const microphone = await navigator.mediaDevices.getUserMedia({ audio: true }).catch((error: unknown) => {
+        if (!request.signal.aborted) {
+          const blocked = error instanceof DOMException && error.name === "NotAllowedError";
+          setStartError(blocked ? "Allow microphone access in your browser, or type your issue below." : microphoneError);
+        }
+        return null;
+      });
+      microphone?.getTracks().forEach(track => track.stop());
+      if (!microphone || request.signal.aborted) return;
+
+      const response = await fetch("/api/voice/session", { method: "POST", signal: request.signal });
+      if (request.signal.aborted) return;
+      if (response.status === 429) {
+        setStartError("This connection has reached its daily voice limit. You can try again after midnight Sri Lanka time or type your issue below.");
+        return;
+      }
+      if (!response.ok) throw new Error("Voice session unavailable");
+      const { signedUrl } = await response.json();
+      if (typeof signedUrl !== "string") throw new Error("Voice session URL missing");
+      if (!request.signal.aborted) {
+        startSession({
+          signedUrl,
+          connectionType: "websocket",
+          onError: (message) => {
+            if (/\bdaily (?:call )?limit\b/i.test(message)) setStartError(agentLimitError);
+          },
+        });
+      }
+    } catch {
+      if (!request.signal.aborted) setStartError("Voice is unavailable right now. You can type your issue below.");
+    } finally {
+      pendingSession.current = null;
+      if (!request.signal.aborted) setIsPreparing(false);
+    }
   }
 
-  let message = "Talk through the issue, then review the draft here.";
-  if (microphoneUnavailable) {
-    message = "Microphone access is unavailable. You can type your issue below.";
+  let message = "Describe the issue and answer any follow-up. Then review the draft here.";
+  if (startError) {
+    message = startError;
+  } else if (isPreparing || isConnecting) {
+    message = "Connecting…";
   } else if (status === "error") {
     message = "Couldn’t connect to voice. Check microphone access or type your issue below.";
-  } else if (isConnecting) {
-    message = "Connecting…";
   } else if (isConnected) {
     message = isSpeaking ? "Assistant is speaking…" : "Listening…";
   }
@@ -65,7 +109,7 @@ function VoiceIntakeControls({ agentId, onDraft }: VoiceIntakeProps) {
       <Button
         type="button"
         variant="outline"
-        disabled={isConnecting}
+        disabled={isPreparing || isConnecting}
         onClick={isConnected ? endSession : startVoice}
         className="border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50 hover:text-indigo-800"
       >
