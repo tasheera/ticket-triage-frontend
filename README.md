@@ -101,6 +101,12 @@ npm install
 npm run dev
 ```
 
+### Voice intake
+
+Set `NEXT_PUBLIC_ELEVENLABS_AGENT_ID`, `ELEVENLABS_API_KEY`, `UPSTASH_REDIS_REST_URL`, and `UPSTASH_REDIS_REST_TOKEN` in `.env.local` for development and in the frontend's Vercel environment for deployment. Keep the API key and Redis token server-side. The Vercel deployment uses its system environment variables and platform-provided client IP header.
+
+The session route issues up to 7 single-use ElevenLabs URLs per IP each day, resetting at midnight in Sri Lanka. Local development uses a separate loopback bucket. Verify that the deployed route can issue a signed URL, then enable authentication on the ElevenLabs agent to require signed sessions. See [ElevenLabs agent authentication](https://elevenlabs.io/docs/eleven-agents/customization/authentication).
+
 ---
 
 ## Author

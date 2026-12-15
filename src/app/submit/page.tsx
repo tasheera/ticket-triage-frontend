@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import VoiceIntake, { type VoiceDraft } from "./VoiceIntake";
 
 type TicketForm = {
   customerName: string;
@@ -20,6 +21,7 @@ const CONTACT_FIELDS = [
   { name: "customerName", label: "Name", type: "text", autoComplete: "name", placeholder: "Your full name" },
   { name: "customerEmail", label: "Email address", type: "email", autoComplete: "email", placeholder: "you@example.com" },
 ] as const;
+const voiceAgentId = process.env.NEXT_PUBLIC_ELEVENLABS_AGENT_ID?.trim();
 
 export default function SubmitPage() {
   const [form, setForm] = useState<TicketForm>({ customerName: "", customerEmail: "", subject: "", description: "" });
@@ -27,6 +29,8 @@ export default function SubmitPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSuccess, setIsSuccess] = useState(false);
+  const [pendingVoiceDraft, setPendingVoiceDraft] = useState<VoiceDraft | null>(null);
+  const manuallyEditedDetails = useRef(false);
   const requestInFlight = useRef(false);
   const errorRef = useRef<HTMLDivElement>(null);
   const successRef = useRef<HTMLHeadingElement>(null);
@@ -40,8 +44,29 @@ export default function SubmitPage() {
   }, [isSuccess]);
 
   function updateField(field: keyof TicketForm, value: string) {
+    if (field === "subject" || field === "description") {
+      manuallyEditedDetails.current = true;
+    }
     setForm(previous => ({ ...previous, [field]: value }));
     setErrors(previous => ({ ...previous, [field]: undefined }));
+  }
+
+  function applyVoiceDraft(draft: VoiceDraft) {
+    manuallyEditedDetails.current = false;
+    setForm(previous => ({ ...previous, ...draft }));
+    setErrors(previous => ({ ...previous, subject: undefined, description: undefined }));
+    setPendingVoiceDraft(null);
+  }
+
+  function receiveVoiceDraft(draft: VoiceDraft) {
+    if (requestInFlight.current) return false;
+
+    if (manuallyEditedDetails.current) {
+      setPendingVoiceDraft(draft);
+    } else {
+      applyVoiceDraft(draft);
+    }
+    return true;
   }
 
   async function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
@@ -165,6 +190,26 @@ export default function SubmitPage() {
                     </div>
                   ))}
                 </div>
+
+                {voiceAgentId && !isSubmitting && (
+                  <VoiceIntake onDraft={receiveVoiceDraft} />
+                )}
+
+                {pendingVoiceDraft && (
+                  <div className="mb-4 rounded-xl border border-indigo-100 bg-indigo-50/60 p-3 text-sm text-slate-700">
+                    <p className="font-medium text-slate-900">{pendingVoiceDraft.subject}</p>
+                    <p className="mt-1 whitespace-pre-wrap break-words">{pendingVoiceDraft.description}</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={isSubmitting}
+                      onClick={() => applyVoiceDraft(pendingVoiceDraft)}
+                      className="mt-3"
+                    >
+                      Use voice draft
+                    </Button>
+                  </div>
+                )}
 
                 <div className="mt-2">
                   <Label htmlFor="subject" className={labelClassName}>Subject</Label>
